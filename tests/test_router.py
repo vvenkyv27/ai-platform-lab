@@ -128,3 +128,55 @@ def test_route_returns_cost_estimate_for_selected_model():
     assert decision.estimated_cost.estimated_input_tokens == 100
     assert decision.estimated_cost.max_output_tokens == 100
     assert decision.estimated_cost.estimated_total_cost_usd > 0
+
+
+def test_route_with_matching_preferred_provider_rejects_nothing():
+    request = ModelRequest(
+        messages=[Message(role="user", content="hi")], preferred_provider="mock"
+    )
+    decision = ModelRouter().route(request)
+
+    assert decision.rejected_candidates == []
+    assert decision.selected_model.model_id in MODEL_CATALOG
+
+
+def test_route_rejects_provider_mismatch():
+    request = ModelRequest(
+        messages=[Message(role="user", content="hi")], preferred_provider="bedrock"
+    )
+    with pytest.raises(ValueError):
+        ModelRouter().route(request)
+
+
+def test_route_provider_mismatch_reason_recorded(monkeypatch):
+    # The real catalog only has "mock" providers, so a mismatch always
+    # rejects every candidate. Patch in a synthetic catalog with two
+    # providers to verify the reason string on a partial rejection.
+    other_provider_model = MODEL_CATALOG["mock-small"].model_copy(
+        update={"model_id": "other-provider-model", "provider": "other"}
+    )
+    test_catalog = {
+        "mock-small": MODEL_CATALOG["mock-small"],
+        "other-provider-model": other_provider_model,
+    }
+    monkeypatch.setattr("app.routing.router.MODEL_CATALOG", test_catalog)
+
+    request = ModelRequest(
+        messages=[Message(role="user", content="hi")], preferred_provider="other"
+    )
+    decision = ModelRouter().route(request)
+
+    assert decision.selected_model.model_id == "other-provider-model"
+    assert len(decision.rejected_candidates) == 1
+    assert decision.rejected_candidates[0].model_id == "mock-small"
+    assert decision.rejected_candidates[0].reason == "provider_mismatch"
+
+
+def test_route_applies_provider_filter_after_task_type_filter():
+    request = ModelRequest(
+        messages=[Message(role="user", content="hi")],
+        task_type="reasoning-high",
+        preferred_provider="bedrock",
+    )
+    with pytest.raises(ValueError):
+        ModelRouter().route(request)

@@ -36,11 +36,26 @@ class ModelRouter:
                     )
                 )
                 continue
+
+            if (
+                request.preferred_provider is not None
+                and model_config.provider != request.preferred_provider
+            ):
+                rejected_candidates.append(
+                    RejectedCandidate(
+                        model_id=model_config.model_id,
+                        reason="provider_mismatch",
+                    )
+                )
+                continue
+
             candidates.append(model_config)
 
         if not candidates:
             raise ValueError(
-                f"No model in the catalog supports task_type={request.task_type!r}"
+                "No model in the catalog matches task_type="
+                f"{request.task_type!r} and preferred_provider="
+                f"{request.preferred_provider!r}"
             )
 
         # TEMPORARY: no cost-budget or latency filtering yet, so the first
