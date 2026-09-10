@@ -6,6 +6,7 @@ from app.routing.catalog import MODEL_CATALOG
 from app.routing.router import (
     CandidateEvaluation,
     ModelRouter,
+    NoEligibleModelError,
     RejectedCandidate,
     RoutingDecision,
 )
@@ -118,7 +119,7 @@ def test_route_raises_when_no_model_supports_task_type():
     request = ModelRequest(
         messages=[Message(role="user", content="hi")], task_type="unknown-task"
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(NoEligibleModelError):
         ModelRouter().route(request)
 
 
@@ -149,7 +150,7 @@ def test_route_rejects_provider_mismatch():
     request = ModelRequest(
         messages=[Message(role="user", content="hi")], preferred_provider="bedrock"
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(NoEligibleModelError):
         ModelRouter().route(request)
 
 
@@ -183,7 +184,7 @@ def test_route_applies_provider_filter_after_task_type_filter():
         task_type="reasoning-high",
         preferred_provider="bedrock",
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(NoEligibleModelError):
         ModelRouter().route(request)
 
 
@@ -241,3 +242,48 @@ def test_evaluate_candidates_excludes_rejected_models_from_cost_evaluation():
 
     assert {item.model_config.model_id for item in evaluated} == {"mock-large"}
     assert {c.model_id for c in rejected} == {"mock-small", "mock-medium"}
+
+
+def test_expensive_model_rejected_by_budget():
+    # mock-large: 100 input tokens * $5/M + 1000 output tokens * $15/M
+    #           = 0.0005 + 0.015 = 0.0155, well above a $0.001 budget.
+    request = ModelRequest(
+        messages=[Message(role="user", content="a" * 400)],
+        task_type="reasoning-high",
+        max_tokens=1000,
+        max_cost_usd=0.001,
+    )
+    with pytest.raises(NoEligibleModelError):
+        ModelRouter().route(request)
+
+    evaluated, rejected = ModelRouter().evaluate_candidates(request)
+    assert evaluated == []
+    rejected_by_id = {c.model_id: c for c in rejected}
+    assert rejected_by_id["mock-large"].reason == "exceeds_cost_budget"
+    assert rejected_by_id["mock-large"].estimated_cost_usd == pytest.approx(0.0155)
+
+
+def test_affordable_model_remains_under_budget():
+    # mock-small: 100 input tokens * $0.10/M + 1000 output tokens * $0.20/M
+    #           = 0.00001 + 0.0002 = 0.00021, comfortably under $0.01.
+    request = ModelRequest(
+        messages=[Message(role="user", content="a" * 400)],
+        task_type="classification",
+        max_tokens=1000,
+        max_cost_usd=0.01,
+    )
+    decision = ModelRouter().route(request)
+
+    assert decision.selected_model.model_id == "mock-small"
+    assert decision.estimated_cost.estimated_total_cost_usd <= 0.01
+    assert all(c.reason != "exceeds_cost_budget" for c in decision.rejected_candidates)
+
+
+def test_impossible_budget_raises_no_eligible_model_error():
+    request = ModelRequest(
+        messages=[Message(role="user", content="a" * 400)],
+        max_tokens=1000,
+        max_cost_usd=0.0,
+    )
+    with pytest.raises(NoEligibleModelError):
+        ModelRouter().route(request)

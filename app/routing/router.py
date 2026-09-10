@@ -24,6 +24,10 @@ class CandidateEvaluation(NamedTuple):
     cost_estimate: CostEstimate
 
 
+class NoEligibleModelError(Exception):
+    """Raised when no model in the catalog satisfies the requested constraints."""
+
+
 class ModelRouter:
     def evaluate_candidates(
         self, request: ModelRequest
@@ -58,15 +62,26 @@ class ModelRouter:
 
             candidates.append(model_config)
 
-        # Cost is estimated for every surviving candidate (not filtered on
-        # yet) so the router can compare cost across them.
-        evaluated = [
-            CandidateEvaluation(
-                model_config=model_config,
-                cost_estimate=estimate_request_cost(request, model_config),
+        evaluated: list[CandidateEvaluation] = []
+        for model_config in candidates:
+            cost_estimate = estimate_request_cost(request, model_config)
+
+            if (
+                request.max_cost_usd is not None
+                and cost_estimate.estimated_total_cost_usd > request.max_cost_usd
+            ):
+                rejected_candidates.append(
+                    RejectedCandidate(
+                        model_id=model_config.model_id,
+                        reason="exceeds_cost_budget",
+                        estimated_cost_usd=cost_estimate.estimated_total_cost_usd,
+                    )
+                )
+                continue
+
+            evaluated.append(
+                CandidateEvaluation(model_config=model_config, cost_estimate=cost_estimate)
             )
-            for model_config in candidates
-        ]
 
         return evaluated, rejected_candidates
 
@@ -74,14 +89,15 @@ class ModelRouter:
         evaluated, rejected_candidates = self.evaluate_candidates(request)
 
         if not evaluated:
-            raise ValueError(
-                "No model in the catalog matches task_type="
-                f"{request.task_type!r} and preferred_provider="
-                f"{request.preferred_provider!r}"
+            raise NoEligibleModelError(
+                "No model satisfies the requested constraints: "
+                f"task_type={request.task_type!r}, "
+                f"preferred_provider={request.preferred_provider!r}, "
+                f"max_cost_usd={request.max_cost_usd!r}"
             )
 
-        # TEMPORARY: no cost-budget or latency filtering yet, so the first
-        # remaining candidate (catalog order) is selected.
+        # TEMPORARY: no latency filtering yet, so the first remaining
+        # candidate (catalog order) is selected.
         selected = evaluated[0]
 
         return RoutingDecision(
