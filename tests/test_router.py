@@ -265,18 +265,23 @@ def test_expensive_model_rejected_by_budget():
 
 def test_affordable_model_remains_under_budget():
     # mock-small: 100 input tokens * $0.10/M + 1000 output tokens * $0.20/M
-    #           = 0.00001 + 0.0002 = 0.00021, comfortably under $0.01.
+    #           = 0.00001 + 0.0002 = 0.00021, under a $0.0003 budget.
+    # mock-medium would cost 0.0031 here, over budget, so mock-small is the
+    # only survivor and gets selected regardless of quality-based selection.
     request = ModelRequest(
         messages=[Message(role="user", content="a" * 400)],
         task_type="classification",
         max_tokens=1000,
-        max_cost_usd=0.01,
+        max_cost_usd=0.0003,
     )
     decision = ModelRouter().route(request)
 
     assert decision.selected_model.model_id == "mock-small"
-    assert decision.estimated_cost.estimated_total_cost_usd <= 0.01
-    assert all(c.reason != "exceeds_cost_budget" for c in decision.rejected_candidates)
+    assert decision.estimated_cost.estimated_total_cost_usd <= 0.0003
+    mock_medium_rejection = next(
+        c for c in decision.rejected_candidates if c.model_id == "mock-medium"
+    )
+    assert mock_medium_rejection.reason == "exceeds_cost_budget"
 
 
 def test_impossible_budget_raises_no_eligible_model_error():
@@ -287,3 +292,41 @@ def test_impossible_budget_raises_no_eligible_model_error():
     )
     with pytest.raises(NoEligibleModelError):
         ModelRouter().route(request)
+
+
+def test_selects_highest_quality_score_when_multiple_affordable():
+    # task_type="reasoning-medium" is supported by both mock-medium
+    # (quality_score=2) and mock-large (quality_score=3); mock-small is
+    # excluded by task_type. Both remaining candidates are affordable
+    # under this budget, so mock-large should win on quality_score alone.
+    request = ModelRequest(
+        messages=[Message(role="user", content="a" * 400)],
+        task_type="reasoning-medium",
+        max_tokens=1000,
+        max_cost_usd=0.02,
+    )
+    decision = ModelRouter().route(request)
+
+    evaluated, _ = ModelRouter().evaluate_candidates(request)
+    assert {item.model_config.model_id for item in evaluated} == {
+        "mock-medium",
+        "mock-large",
+    }
+    assert decision.selected_model.model_id == "mock-large"
+    assert decision.selected_model.quality_score == 3
+
+
+def test_final_routing_decision_includes_estimate_and_all_rejections():
+    request = ModelRequest(
+        messages=[Message(role="user", content="a" * 400)],
+        task_type="reasoning-medium",
+        max_tokens=1000,
+        max_cost_usd=0.02,
+    )
+    decision = ModelRouter().route(request)
+
+    assert decision.selected_model.model_id == "mock-large"
+    assert decision.estimated_cost.estimated_total_cost_usd == pytest.approx(0.0155)
+    rejected_ids = {c.model_id for c in decision.rejected_candidates}
+    assert rejected_ids == {"mock-small"}
+    assert decision.rejected_candidates[0].reason == "unsupported_task_type"

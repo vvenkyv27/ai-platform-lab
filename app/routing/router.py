@@ -96,9 +96,9 @@ class ModelRouter:
                 f"max_cost_usd={request.max_cost_usd!r}"
             )
 
-        # TEMPORARY: no latency filtering yet, so the first remaining
-        # candidate (catalog order) is selected.
-        selected = evaluated[0]
+        # Among surviving candidates, prefer the highest quality_score.
+        # No latency filtering/tie-breaking yet.
+        selected = max(evaluated, key=lambda item: item.model_config.quality_score)
 
         return RoutingDecision(
             selected_model=selected.model_config,
