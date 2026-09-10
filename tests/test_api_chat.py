@@ -6,7 +6,7 @@ from app.routing.catalog import MODEL_CATALOG
 client = TestClient(app)
 
 
-def test_chat_returns_model_response_for_valid_request():
+def test_chat_returns_response_and_routing_for_valid_request():
     response = client.post(
         "/v1/chat",
         json={
@@ -18,13 +18,61 @@ def test_chat_returns_model_response_for_valid_request():
 
     assert response.status_code == 200
     body = response.json()
-    assert body["provider"] == "mock"
-    assert body["model"] in MODEL_CATALOG
-    assert "content" in body
-    assert body["usage"]["output_tokens"] == 25
-    assert body["latency_ms"] >= 0
-    assert body["estimated_cost_usd"] >= 0
-    assert body["actual_cost_usd"] >= 0
+
+    model_response = body["response"]
+    assert model_response["provider"] == "mock"
+    assert model_response["model"] in MODEL_CATALOG
+    assert "content" in model_response
+    assert model_response["usage"]["output_tokens"] == 25
+    assert model_response["latency_ms"] >= 0
+    assert model_response["estimated_cost_usd"] >= 0
+    assert model_response["actual_cost_usd"] >= 0
+
+    routing = body["routing"]
+    assert routing["selected_model"]["model_id"] == model_response["model"]
+    assert routing["estimated_cost_usd"] >= 0
+    assert isinstance(routing["rejected_candidates"], list)
+
+
+def test_chat_routing_lists_rejected_candidates_with_reasons():
+    # task_type="classification" is unsupported by mock-large, so it must
+    # appear in rejected_candidates with reason "unsupported_task_type".
+    response = client.post(
+        "/v1/chat",
+        json={
+            "messages": [{"role": "user", "content": "hello"}],
+            "task_type": "classification",
+        },
+    )
+
+    assert response.status_code == 200
+    rejected = response.json()["routing"]["rejected_candidates"]
+    rejected_by_id = {c["model_id"]: c for c in rejected}
+
+    assert "mock-large" in rejected_by_id
+    assert rejected_by_id["mock-large"]["reason"] == "unsupported_task_type"
+    assert rejected_by_id["mock-large"]["estimated_cost_usd"] is None
+
+
+def test_chat_routing_records_estimated_cost_for_budget_rejections():
+    # mock-large costs far more than $0.001, so it should be rejected for
+    # budget with its estimated_cost_usd populated (not None).
+    response = client.post(
+        "/v1/chat",
+        json={
+            "messages": [{"role": "user", "content": "a" * 400}],
+            "max_tokens": 1000,
+            "max_cost_usd": 0.001,
+        },
+    )
+
+    assert response.status_code == 200
+    rejected = response.json()["routing"]["rejected_candidates"]
+    rejected_by_id = {c["model_id"]: c for c in rejected}
+
+    assert rejected_by_id["mock-large"]["reason"] == "exceeds_cost_budget"
+    assert rejected_by_id["mock-large"]["estimated_cost_usd"] is not None
+    assert rejected_by_id["mock-large"]["estimated_cost_usd"] > 0.001
 
 
 def test_chat_no_eligible_model_returns_422():
