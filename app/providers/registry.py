@@ -2,7 +2,7 @@ from app.providers.base import ModelProvider
 from app.providers.mock import MockProvider
 
 
-class UnknownProviderError(Exception):
+class ProviderNotFoundError(Exception):
     """Raised when a requested provider name is not registered."""
 
 
@@ -16,7 +16,7 @@ class ProviderRegistry:
         try:
             return self._providers[provider_name]
         except KeyError:
-            raise UnknownProviderError(
+            raise ProviderNotFoundError(
                 f"No provider registered for provider_name={provider_name!r}. "
                 f"Registered providers: {sorted(self._providers)}"
             ) from None

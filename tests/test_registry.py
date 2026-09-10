@@ -2,7 +2,7 @@ import pytest
 
 from app.providers.base import ModelProvider
 from app.providers.mock import MockProvider
-from app.providers.registry import ProviderRegistry, UnknownProviderError
+from app.providers.registry import ProviderNotFoundError, ProviderRegistry
 
 
 def test_get_provider_returns_mock_provider():
@@ -17,7 +17,7 @@ def test_get_provider_returns_mock_provider():
 def test_get_provider_unknown_name_raises_clear_error():
     registry = ProviderRegistry()
 
-    with pytest.raises(UnknownProviderError) as exc_info:
+    with pytest.raises(ProviderNotFoundError) as exc_info:
         registry.get_provider("bedrock")
 
     message = str(exc_info.value)
