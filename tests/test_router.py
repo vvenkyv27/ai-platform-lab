@@ -3,7 +3,12 @@ from pydantic import ValidationError
 
 from app.models.schemas import Message, ModelRequest
 from app.routing.catalog import MODEL_CATALOG
-from app.routing.router import ModelRouter, RejectedCandidate, RoutingDecision
+from app.routing.router import (
+    CandidateEvaluation,
+    ModelRouter,
+    RejectedCandidate,
+    RoutingDecision,
+)
 from app.services.cost import CostEstimate
 
 
@@ -180,3 +185,59 @@ def test_route_applies_provider_filter_after_task_type_filter():
     )
     with pytest.raises(ValueError):
         ModelRouter().route(request)
+
+
+def test_evaluate_candidates_returns_cost_estimate_per_candidate():
+    request = ModelRequest(
+        messages=[Message(role="user", content="a" * 400)], max_tokens=100
+    )
+    evaluated, rejected = ModelRouter().evaluate_candidates(request)
+
+    assert rejected == []
+    assert len(evaluated) == 3
+    assert all(isinstance(item, CandidateEvaluation) for item in evaluated)
+    model_ids = {item.model_config.model_id for item in evaluated}
+    assert model_ids == {"mock-small", "mock-medium", "mock-large"}
+
+
+def test_evaluate_candidates_produces_different_costs_per_model():
+    request = ModelRequest(
+        messages=[Message(role="user", content="a" * 400)], max_tokens=100
+    )
+    evaluated, _ = ModelRouter().evaluate_candidates(request)
+
+    costs_by_model = {
+        item.model_config.model_id: item.cost_estimate.estimated_total_cost_usd
+        for item in evaluated
+    }
+
+    # Same input/output tokens across all three candidates, but pricing
+    # differs per model, so costs must differ and scale with pricing tier.
+    assert (
+        costs_by_model["mock-small"]
+        < costs_by_model["mock-medium"]
+        < costs_by_model["mock-large"]
+    )
+
+
+def test_evaluate_candidates_cost_matches_direct_estimate_request_cost():
+    request = ModelRequest(
+        messages=[Message(role="user", content="a" * 400)], max_tokens=100
+    )
+    evaluated, _ = ModelRouter().evaluate_candidates(request)
+
+    from app.services.cost import estimate_request_cost
+
+    for item in evaluated:
+        expected = estimate_request_cost(request, item.model_config)
+        assert item.cost_estimate == expected
+
+
+def test_evaluate_candidates_excludes_rejected_models_from_cost_evaluation():
+    request = ModelRequest(
+        messages=[Message(role="user", content="hi")], task_type="reasoning-high"
+    )
+    evaluated, rejected = ModelRouter().evaluate_candidates(request)
+
+    assert {item.model_config.model_id for item in evaluated} == {"mock-large"}
+    assert {c.model_id for c in rejected} == {"mock-small", "mock-medium"}

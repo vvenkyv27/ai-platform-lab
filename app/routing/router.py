@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from pydantic import BaseModel
 
@@ -19,8 +19,15 @@ class RoutingDecision(BaseModel):
     rejected_candidates: list[RejectedCandidate]
 
 
+class CandidateEvaluation(NamedTuple):
+    model_config: ModelConfig
+    cost_estimate: CostEstimate
+
+
 class ModelRouter:
-    def route(self, request: ModelRequest) -> RoutingDecision:
+    def evaluate_candidates(
+        self, request: ModelRequest
+    ) -> tuple[list[CandidateEvaluation], list[RejectedCandidate]]:
         rejected_candidates: list[RejectedCandidate] = []
         candidates: list[ModelConfig] = []
 
@@ -51,7 +58,22 @@ class ModelRouter:
 
             candidates.append(model_config)
 
-        if not candidates:
+        # Cost is estimated for every surviving candidate (not filtered on
+        # yet) so the router can compare cost across them.
+        evaluated = [
+            CandidateEvaluation(
+                model_config=model_config,
+                cost_estimate=estimate_request_cost(request, model_config),
+            )
+            for model_config in candidates
+        ]
+
+        return evaluated, rejected_candidates
+
+    def route(self, request: ModelRequest) -> RoutingDecision:
+        evaluated, rejected_candidates = self.evaluate_candidates(request)
+
+        if not evaluated:
             raise ValueError(
                 "No model in the catalog matches task_type="
                 f"{request.task_type!r} and preferred_provider="
@@ -60,11 +82,10 @@ class ModelRouter:
 
         # TEMPORARY: no cost-budget or latency filtering yet, so the first
         # remaining candidate (catalog order) is selected.
-        selected_model = candidates[0]
-        estimated_cost = estimate_request_cost(request, selected_model)
+        selected = evaluated[0]
 
         return RoutingDecision(
-            selected_model=selected_model,
-            estimated_cost=estimated_cost,
+            selected_model=selected.model_config,
+            estimated_cost=selected.cost_estimate,
             rejected_candidates=rejected_candidates,
         )
