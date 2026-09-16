@@ -63,6 +63,11 @@ class OpenRouterProvider(ModelProvider):
         output_tokens = usage.completion_tokens
         total_tokens = usage.total_tokens
 
+        # TODO: this uses static ModelConfig pricing, which is acceptable
+        # temporarily for fixed models. For OpenRouter routing aliases
+        # (e.g. openrouter/free, openrouter/auto), actual cost should later
+        # come from OpenRouter/provider-reported accounting rather than
+        # static catalog pricing, since the model actually used can vary.
         actual_cost_usd = (
             input_tokens * model_config.input_cost_per_million_tokens / 1_000_000
             + output_tokens * model_config.output_cost_per_million_tokens / 1_000_000
@@ -73,7 +78,7 @@ class OpenRouterProvider(ModelProvider):
 
         return ModelResponse(
             content=content,
-            model=model_config.model_id,
+            model=completion.model or model_config.model_id,
             provider=self.provider_name,
             usage=Usage(
                 input_tokens=input_tokens,

@@ -10,7 +10,9 @@ from app.providers.openrouter import OpenRouterProvider, OpenRouterProviderError
 from app.routing.catalog import MODEL_CATALOG
 
 
-def _make_completion(content="hello", prompt_tokens=10, completion_tokens=5, total_tokens=15):
+def _make_completion(
+    content="hello", prompt_tokens=10, completion_tokens=5, total_tokens=15, model=None
+):
     return SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content=content))],
         usage=SimpleNamespace(
@@ -18,6 +20,7 @@ def _make_completion(content="hello", prompt_tokens=10, completion_tokens=5, tot
             completion_tokens=completion_tokens,
             total_tokens=total_tokens,
         ),
+        model=model,
     )
 
 
@@ -125,6 +128,32 @@ def test_invoke_calculates_actual_cost_from_real_usage(mock_openai_client):
         + 50 * model_config.output_cost_per_million_tokens / 1_000_000
     )
     assert response.actual_cost_usd == expected_cost
+
+
+def test_invoke_uses_completion_model_when_present(mock_openai_client):
+    mock_openai_client.chat.completions.create.return_value = _make_completion(
+        model="openai/gpt-4o-mini"
+    )
+    provider = OpenRouterProvider()
+    request = ModelRequest(messages=[Message(role="user", content="hi")])
+    model_config = MODEL_CATALOG["mock-small"]
+
+    response = provider.invoke(request, model_config)
+
+    assert response.model == "openai/gpt-4o-mini"
+
+
+def test_invoke_falls_back_to_requested_model_id_when_completion_model_missing(
+    mock_openai_client,
+):
+    mock_openai_client.chat.completions.create.return_value = _make_completion(model=None)
+    provider = OpenRouterProvider()
+    request = ModelRequest(messages=[Message(role="user", content="hi")])
+    model_config = MODEL_CATALOG["mock-small"]
+
+    response = provider.invoke(request, model_config)
+
+    assert response.model == "mock-small"
 
 
 def test_invoke_returns_nonnegative_latency(mock_openai_client):
